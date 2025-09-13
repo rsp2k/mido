@@ -1,0 +1,191 @@
+name: Comprehensive Testing Suite
+
+on:
+  push:
+    branches: [ main, testing-improvements ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Run nightly for performance regression detection
+    - cron: '0 2 * * *'
+
+jobs:
+  comprehensive-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.8', '3.9', '3.10', '3.11', '3.12']
+        
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+    
+    - name: Cache dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('requirements-testing.txt') }}
+        
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libasound2-dev
+        
+    - name: Install Python dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .
+        pip install -r requirements-testing.txt
+        
+    - name: Run comprehensive test suite
+      run: |
+        python run_all_tests.py
+        
+    - name: Upload test reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: test-reports-python-${{ matrix.python-version }}
+        path: |
+          reports/
+          *.html
+          
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      if: matrix.python-version == '3.11'
+      with:
+        file: ./reports/coverage.xml
+        flags: comprehensive-tests
+        name: codecov-umbrella
+        
+    - name: Performance regression check
+      if: github.event_name == 'schedule'
+      run: |
+        python -m pytest tests/test_performance_benchmarks.py -v --tb=short
+        
+  security-testing:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: Install dependencies
+      run: |
+        pip install bandit[toml] safety
+        pip install -e .
+        
+    - name: Run security tests with bandit
+      run: |
+        bandit -r mido/ -f json -o reports/bandit-report.json
+        bandit -r mido/ -f txt
+        
+    - name: Check for known vulnerabilities
+      run: |
+        safety check --json --output reports/safety-report.json || true
+        safety check
+        
+    - name: Upload security reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: security-reports
+        path: reports/*-report.json
+
+  mutation-testing:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: Install dependencies
+      run: |
+        pip install mutmut pytest
+        pip install -e .
+        
+    - name: Run mutation testing (sample)
+      run: |
+        # Run mutation testing on a subset to avoid long CI times
+        mutmut run --paths-to-mutate=mido/messages/ --tests-dir=tests/ --runner="python -m pytest tests/test_property_based.py" || true
+        mutmut results || true
+        
+  cli-integration-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: Install package
+      run: |
+        pip install -e .
+        
+    - name: Test CLI scripts availability
+      run: |
+        mido-play --help
+        mido-ports --help
+        mido-serve --help
+        mido-connect --help
+        
+    - name: Run CLI-specific tests
+      run: |
+        python -c "
+        import asyncio
+        from tests.test_cli_scripts import run_cli_scripts_test
+        result = asyncio.run(run_cli_scripts_test())
+        print(f'CLI Tests: {\"PASSED\" if result[\"success\"] else \"FAILED\"}')
+        "
+        
+  performance-benchmarks:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: Install dependencies
+      run: |
+        pip install -e .
+        pip install -r requirements-testing.txt
+        
+    - name: Run performance benchmarks
+      run: |
+        python -c "
+        import asyncio
+        from tests.test_performance_benchmarks import run_performance_benchmarks
+        result = asyncio.run(run_performance_benchmarks())
+        print(f'Performance Tests: {\"PASSED\" if result[\"success\"] else \"FAILED\"}')
+        "
+        
+    - name: Store benchmark results
+      uses: benchmark-action/github-action-benchmark@v1
+      if: github.event_name != 'pull_request'
+      with:
+        tool: 'customSmallerIsBetter'
+        output-file-path: reports/benchmark-results.json
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        auto-push: true
+        comment-on-alert: true
+        alert-threshold: '150%'

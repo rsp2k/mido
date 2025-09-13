@@ -1,0 +1,1 @@
+"""Test reporting system with gruvbox terminal aesthetic."""
